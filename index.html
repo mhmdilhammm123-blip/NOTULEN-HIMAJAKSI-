@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notulen Cepat</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#0f766e">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/docx/7.8.2/docx.js"></script>
+<style>
+:root{--bg:#f6f8f8;--card:#fff;--tx:#12201f;--mu:#5b6b69;--ac:#0f766e;--bd:#d5dfde}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1514;--card:#17201f;--tx:#e6efee;--mu:#93a5a2;--ac:#2dd4bf;--bd:#2b3a38}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px system-ui,sans-serif;padding:12px}
+main{max-width:760px;margin:auto;display:grid;gap:12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;display:grid;gap:10px}
+h1{font-size:1.3rem;margin:4px 0}h2{font-size:1rem;margin:0}
+label{font-size:.85rem;color:var(--mu);display:grid;gap:4px}
+input,select,textarea{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:10px;width:100%}
+textarea{min-height:110px;resize:vertical}#hasil{min-height:260px}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
+button{font:inherit;border:0;border-radius:10px;padding:12px;background:var(--ac);color:#fff;font-weight:600}
+@media(prefers-color-scheme:dark){button{color:#06201c}}
+button.sec{background:transparent;color:var(--ac);border:1px solid var(--ac)}button:disabled{opacity:.5}
+progress{width:100%}#st{font-size:.85rem;color:var(--mu)}
+</style></head><body><main>
+<h1>🎙️ Notulen Cepat</h1>
+<section class="card">
+<label>Judul rapat<input id="judul" placeholder="Rapat koordinasi"></label>
+<div class="row"><label>Tanggal<input id="tgl" type="date"></label><label>Peserta<input id="peserta" placeholder="Nama, nama, …"></label></div>
+</section>
+<section class="card"><h2>1. Audio</h2>
+<input id="file" type="file" accept="audio/*,video/*">
+<div class="row"><button class="sec" id="rec">⏺ Rekam dari mikrofon</button>
+<label>Model<select id="model">
+<option value="onnx-community/whisper-tiny">Tiny – tercepat</option>
+<option value="onnx-community/whisper-base" selected>Base – cepat &amp; cukup akurat</option>
+<option value="onnx-community/whisper-small">Small – paling akurat</option></select></label></div>
+<button id="go" disabled>⚡ Transkrip</button>
+<progress id="pg" value="0" max="100" hidden></progress><div id="st"></div>
+</section>
+<section class="card"><h2>2. Notulen</h2>
+<label>Hasil transkrip (bisa diedit)<textarea id="hasil"></textarea></label>
+<label>Keputusan<textarea id="kep"></textarea></label>
+<label>Tindak lanjut<textarea id="tl"></textarea></label>
+<button id="exp" disabled>⬇ Unduh Word (.docx)</button></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let audio=null,mr,chunks=[];
+$('tgl').valueAsDate=new Date();
+const worker=new Worker('worker.js',{type:'module'});
+const st=t=>$('st').textContent=t;
+async function decode(blob){const ctx=new AudioContext({sampleRate:16000});
+ const a=await ctx.decodeAudioData(await blob.arrayBuffer());
+ if(a.numberOfChannels==1)return a.getChannelData(0);
+ const l=a.getChannelData(0),r=a.getChannelData(1),o=new Float32Array(l.length);
+ for(let i=0;i<l.length;i++)o[i]=(l[i]+r[i])/2;return o}
+async function setAudio(b){st('Membaca audio…');try{audio=await decode(b);$('go').disabled=false;st(`Audio siap (${Math.round(audio.length/16000)} detik).`)}catch(e){st('Gagal membaca audio: '+e.message)}}
+$('file').onchange=e=>e.target.files[0]&&setAudio(e.target.files[0]);
+$('rec').onclick=async()=>{
+ if(mr&&mr.state=='recording'){mr.stop();return}
+ try{const s=await navigator.mediaDevices.getUserMedia({audio:true});chunks=[];mr=new MediaRecorder(s);
+ mr.ondataavailable=e=>chunks.push(e.data);
+ mr.onstop=()=>{s.getTracks().forEach(t=>t.stop());$('rec').textContent='⏺ Rekam dari mikrofon';setAudio(new Blob(chunks))};
+ mr.start();$('rec').textContent='⏹ Berhenti merekam'}catch(e){st('Mikrofon tidak bisa diakses.')}};
+const fmt=s=>{s=Math.floor(s||0);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')};
+$('go').onclick=async()=>{
+ $('go').disabled=true;$('pg').hidden=false;$('pg').value=0;
+ const device=navigator.gpu?'webgpu':'wasm';st(`Memuat model (${device==='webgpu'?'GPU':'CPU'})…`);
+ const t0=performance.now();
+ worker.postMessage({audio,model:$('model').value,device},[audio.buffer.slice?audio.buffer:audio.buffer]);audio=null;
+ worker.onmessage=({data:d})=>{
+  if(d.type=='load'&&d.p.status=='progress'){$('pg').value=d.p.progress;st(`Mengunduh model… ${Math.round(d.p.progress)}% (hanya sekali)`)}
+  if(d.type=='status'){$('pg').removeAttribute('value');st(d.t)}
+  if(d.type=='done'){$('pg').hidden=true;
+   $('hasil').value=d.chunks.map(c=>`[${fmt(c.timestamp[0])}] ${c.text.trim()}`).join('\n');
+   $('exp').disabled=false;st(`Selesai dalam ${((performance.now()-t0)/1000).toFixed(1)} detik. Pilih audio baru untuk mengulang.`)}
+  if(d.type=='error'){$('pg').hidden=true;st('Error: '+d.m)}};
+};
+$('exp').onclick=async()=>{
+ const {Document,Packer,Paragraph,TextRun,HeadingLevel}=docx;
+ const P=(t,o={})=>new Paragraph({children:[new TextRun({text:t,...o})],spacing:{after:100}});
+ const H=t=>new Paragraph({text:t,heading:HeadingLevel.HEADING_2,spacing:{before:240,after:100}});
+ const lines=v=>v.split('\n').filter(x=>x.trim()).map(x=>P(x));
+ const kids=[new Paragraph({text:'NOTULEN RAPAT',heading:HeadingLevel.TITLE}),
+  P('Judul: '+($('judul').value||'-')),P('Tanggal: '+$('tgl').value),P('Peserta: '+($('peserta').value||'-')),
+  H('Isi Pembahasan'),...lines($('hasil').value)];
+ if($('kep').value.trim())kids.push(H('Keputusan'),...lines($('kep').value));
+ if($('tl').value.trim())kids.push(H('Tindak Lanjut'),...lines($('tl').value));
+ const blob=await Packer.toBlob(new Document({sections:[{children:kids}]}));
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+ a.download=($('judul').value||'notulen').replace(/[^\w-]+/g,'_')+'.docx';a.click()};
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script></body></html>
